@@ -1,6 +1,6 @@
 # E-Library Service — API & Backend Architecture Design
 
-> **Target Stack:** Java 21 · Spring Boot 3 (Spring MVC, Spring Security, Spring Data JPA, Spring for GraphQL) · PostgreSQL / MySQL  
+> **Target Stack:** Java 21 · Spring Boot 3 (Spring MVC, Spring Security, Spring Data JPA, Spring for GraphQL) · PostgreSQL 16  
 > **Deliverables in this package:**  
 > - OpenAPI 3.1 Specification: [openapi.yaml](../api/openapi.yaml)  
 > - GraphQL SDL Schema: [schema.graphqls](../api/schema.graphqls)  
@@ -37,7 +37,7 @@ flowchart LR
     APP["Application Services<br/>CatalogQueryService · LoanService<br/>ReadingAccessService · AuthService"]
     DOM["Domain Model<br/>Book · Loan · LoanStatus<br/>IdempotencyRecord · Rules"]
     SCHED["@Scheduled Expiry Worker<br/>Periodic Batch Reclamation"]
-    DB[("PostgreSQL / MySQL<br/>users · books · loans<br/>idempotency_keys")]
+    DB[("PostgreSQL 16<br/>users · books · loans<br/>idempotency_keys")]
 
     REST --> SEC --> APP
     GQL --> SEC
@@ -122,6 +122,7 @@ erDiagram
         string isbn
         string issn
         string issue_number
+        text search_text "title + authors + isbn + issn"
         int total_copies
         int available_copies
         bigint version
@@ -175,6 +176,14 @@ CREATE INDEX idx_loans_active_due_at
 CREATE INDEX idx_loans_book_active_due_at
   ON loans (book_id, due_at)
   WHERE status = 'ACTIVE';
+
+-- 4. Bilingual (English + CJK) substring search via pg_trgm GIN + exact identifier/filter indexes
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX idx_books_search_trgm
+  ON books USING gin (search_text gin_trgm_ops);
+CREATE INDEX idx_books_isbn ON books (isbn) WHERE isbn IS NOT NULL;
+CREATE INDEX idx_books_issn ON books (issn) WHERE issn IS NOT NULL;
+CREATE INDEX idx_books_type_category ON books (content_type, category);
 ```
 
 ---
@@ -435,3 +444,79 @@ All REST errors return `Content-Type: application/problem+json` using Spring Boo
    - **Redis** read-through caching for hot catalog items (`GET /api/v1/books/{id}`) with event-driven or short-TTL invalidation.
    - **Kafka** domain events (`LoanCreatedEvent`, `LoanReturnedEvent`, `LoanExpiredEvent`) via the **Transactional Outbox** pattern for notifications, analytics, and search indexing.
    - Real **OAuth2 / OIDC** IdP integration replacing the demo `/auth/token` issuer, and **CloudFront/S3 signed URLs** behind `/loans/{loanId}/access`.
+
+---
+
+## 10. High Availability, Scalability, Performance & Throughput Thresholds
+
+### 10.1 Current-State Throughput Baseline (Pure RDBMS, Multi-Pod Safe)
+
+Even without Redis, the current design is **safe across `N` stateless Spring Boot pods** because correctness is anchored in a single ACID PostgreSQL/MySQL primary:
+- `SELECT ... FOR UPDATE` on `users` serializes concurrent borrows **only per user** (Alice and Bob never contend on each other).
+- `UPDATE books SET available_copies = available_copies - 1 WHERE id = :bookId AND available_copies > 0` holds a row lock on the target book only for the brief transaction window (~2–10 ms).
+- The partial unique index `uq_loans_user_book_active` and `idempotency_keys` primary key enforce strict invariants across all app replicas.
+
+| Workload Profile | Estimated Current Capacity (Single Tuned Primary + NVMe + HikariCP) | Primary Bottleneck |
+| :--- | :--- | :--- |
+| **Catalog Reads** (`GET /books`, `GET /books/{id}`) | **~2,000 – 5,000 QPS** *(lower for `q=` substring search)* | DB CPU / I/O; full-text `ILIKE` scans |
+| **Distributed Borrows** (`POST /loans` across many titles) | **~500 – 2,000 TPS** | Primary write IOPS / WAL fsync throughput |
+| **Hot-Book Spike** (concurrent borrows targeting the **same** 1 title) | **~100 – 200 TPS on that single title** | Row-lock contention on `books.id` causing **HikariCP connection-pool starvation** across unrelated endpoints |
+
+### 10.2 When Redis & Distributed Locks Are Actually Needed
+
+A Redis distributed lock (`SET NX` / Redisson) should **never replace database ACID constraints** as the source of truth—JVM GC pauses, lock TTL expiration, or asynchronous Redis replication failover can still violate mutual exclusion if the database lacks atomic checks. Instead, introduce Redis only at concrete workload thresholds:
+
+| Trigger / Threshold | Problem in Current State | Right Redis / DB Pattern |
+| :--- | :--- | :--- |
+| **1. Hot-Book Spikes** *(> ~100–200 TPS on 1 title, or HikariCP pool wait > 70%)* | Thousands of requests for a scarce bestseller pile up behind 1 DB row lock and exhaust HikariCP connections. | **Redis Lua Atomic Counter (Admission Gate)** — not a mutex lock. Lua decrements cached stock in `<1 ms`: excess requests fail fast with `409 BOOK_UNAVAILABLE`, and only license winners hit Postgres (**20,000+ QPS** on 1 hot title). |
+| **2. Multi-Instance `@Scheduled` Expiry** *(`>= 2` app pods)* | Multiple replicas scan and compete for the same expired `ACTIVE` loans at the same tick. | **ShedLock** (Redis or JDBC lock table) for single-leader sweeps, *or* stay DB-only with **`SELECT ... FOR UPDATE SKIP LOCKED LIMIT 100`** so pods partition work safely in parallel. |
+| **3. High Read Traffic** *(> ~3,000–5,000 read QPS or p99 > 50 ms)* | Repeated catalog reads consume primary DB CPU. | **Redis Read-Through Cache** (separating immutable book metadata from volatile `availableCopies`) + **DB Read Replicas** (keeping post-write user reads like `GET /loans` on primary / read-your-own-writes). |
+| **4. Cross-Service / Sharded DB** *(> ~2,000–5,000 write TPS)* or **Cross-Pod Rate Limiting** | `users` and `books`/`loans` reside in separate databases/services (no single-DB transaction), or API abuse requires shared throttling. | **Redis Distributed Lock (`SET NX PX` / Redisson)** or **Token-Bucket Rate Limiter**, still backed by DB unique constraints and Transactional Outbox idempotency. |
+
+### 10.3 High Availability & Resilience Blueprint
+
+- **Stateless Multi-AZ App Tier:** Stateless JWT enables horizontal autoscaling (Kubernetes HPA) across Availability Zones with `PodDisruptionBudget`, Actuator `/actuator/health/liveness` & `/readiness` probes, and `server.shutdown=graceful` so in-flight DB transactions drain cleanly during deploys.
+- **Database HA & Safe Schema Evolution:** Primary + Standby RDBMS across AZs with automated failover, paired with expand-and-contract **Flyway** migrations that avoid table-locking DDL.
+- **Cache Failure Isolation:** Redis Sentinel/Cluster fronted by **Resilience4j** (Circuit Breaker + Bulkhead + TimeLimiter) so a Redis outage degrades gracefully to the DB without cascading failures.
+- **Async Decoupling & Media Offload:** Non-critical side effects (notifications, audit analytics, search index updates) emit `outbox_events` inside the borrow/return transaction and relay to **Kafka** asynchronously. Digital book streams are served via **CDN/S3 signed URLs** from `/loans/{loanId}/access` rather than flowing through Spring Boot pods.
+- **Observability:** End-to-end `X-Trace-Id` propagation (Micrometer + OpenTelemetry) in logs and RFC 9457 error responses, tracking p95/p99 latency, `409` conflict ratios, HikariCP pending threads, and expiry sweep lag.
+
+### 10.4 Evolution Ladder & Take-Home Boundary
+
+| Stage | Architecture Scope | Target Scale & When to Adopt |
+| :--- | :--- | :--- |
+| **Stage 1 — Current Take-Home Design** | Stateless Spring Boot + PostgreSQL/MySQL ACID (atomic conditional updates, partial unique index, `idempotency_keys`, `SKIP LOCKED`-ready reclamation) | Up to ~1.5k write TPS / ~5k read QPS; zero Redis setup overhead for reviewers. |
+| **Stage 2 — Growth & Hot-Title Protection** | Add Redis metadata cache, **Redis Lua atomic counter gate**, ShedLock (or `SKIP LOCKED`), and DB Read Replicas | Hot-title spikes (> 100–200 TPS on 1 book) or read traffic > 3k–5k QPS. |
+| **Stage 3 — Distributed / Microservices** | Split Catalog vs. Lending services, shard DBs, **Kafka + Transactional Outbox**, Elasticsearch (`q=`), Redis distributed locks & rate limits | Multi-region / > 5k write TPS or decoupled domain teams. |
+
+---
+
+## 11. Catalog Search Architecture (`CatalogSearchPort`)
+
+### 11.1 Hexagonal Search Port
+
+To keep catalog search fast today and cleanly evolvable at scale, both the REST adapter (`GET /api/v1/books`) and GraphQL adapter (`Query.books`) query through an application-layer **`CatalogSearchPort`** interface:
+- **Stage 1 (Current):** `PostgresCatalogSearchAdapter` using PostgreSQL 16 **`pg_trgm` GIN** + exact/filtered B-tree indexes.
+- **Stage 2/3 (Production Scale):** Swap in `ElasticsearchCatalogSearchAdapter` (synced asynchronously via Transactional Outbox + Kafka) with zero changes to controllers, GraphQL resolvers, or domain policies.
+
+### 11.2 Stage 1 Implementation — PostgreSQL 16 `pg_trgm` GIN + Exact B-Tree Filters
+
+- **Denormalized `search_text` column:** Combines `title`, `authors`, `isbn`, and `issn` into a single normalized text column updated on write (or generated/trigger-maintained).
+- **Indexed Bilingual Substring Matching:** Creating `idx_books_search_trgm USING gin (search_text gin_trgm_ops)` lets PostgreSQL execute `search_text ILIKE '%' || :q || '%'` via an index scan instead of a full table scan. It handles both **English partial substrings** (e.g., `"klepp"` -> `"Martin Kleppmann"`) and **Chinese/CJK substrings** (e.g., `"系統"` -> `"系統設計"`), and optionally supports typo-tolerant `similarity()` ranking.
+- **Structured Filters & Exact Identifiers:** `isbn`, `issn`, `content_type`, and `category` use partial/composite B-tree indexes (`idx_books_isbn`, `idx_books_issn`, `idx_books_type_category`), while `availableOnly=true` filters `available_copies > 0` with real-time transactional accuracy (zero search-index staleness).
+
+### 11.3 Why PostgreSQL 16 over MySQL 8 for This Project
+
+| Dimension | PostgreSQL 16 (Chosen) | MySQL 8 (Alternative) |
+| :--- | :--- | :--- |
+| **Partial Unique / Filtered Indexes** | Native 1-line `WHERE status = 'ACTIVE'` on `uq_loans_user_book_active` and `idx_loans_active_due_at`; historical rows stay unindexed. | Requires a generated column (`IF(status='ACTIVE', book_id, NULL)`) for uniqueness and cannot filter `due_at` index. |
+| **English + CJK Search (`q=`)** | `pg_trgm` GIN accelerates standard `ILIKE '%q%'` directly for partial English and CJK substrings. | `FULLTEXT ... WITH PARSER ngram` (`ngram_token_size=2`) has 1-char minimum length and InnoDB stopword quirks. |
+| **Concurrency / Deadlock Profile** | `READ COMMITTED` MVCC avoids InnoDB next-key/gap-lock deadlocks under concurrent inserts/updates. | Default `REPEATABLE READ` gap locks increase deadlock risk under high-contention borrows. |
+| **Semi-Structured Columns** | Native `JSONB` for `books.authors` and `idempotency_keys.response_body`. | `JSON` type with heavier indexing ergonomics. |
+| **Testcontainers DevEx** | Lightweight `postgres:16-alpine` boots quickly in integration tests. | Heavier container footprint and slower cold startup. |
+
+### 11.4 Stage 2/3 Scaling — Elasticsearch / OpenSearch (> ~500k Titles)
+
+Once the catalog exceeds ~500k titles or requires weighted BM25 relevance, synonym expansion, fuzzy typo tolerance, or faceted counts:
+1. Book mutations publish `BookUpserted` / `BookRemoved` events through the **Transactional Outbox -> Kafka** to index documents into Elasticsearch / OpenSearch (using English analyzers + `ik_max_word` for CJK).
+2. `ElasticsearchCatalogSearchAdapter` resolves matching `bookId` pages, while live `availableCopies` continues to be served authoritatively from PostgreSQL / Redis so users never see stale availability.

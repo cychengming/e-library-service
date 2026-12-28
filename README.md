@@ -1,6 +1,6 @@
 # E-Library Service
 
-API & Backend Architecture Design Package for the **E-Library Service** (Java 21 · Spring Boot 3 · PostgreSQL/MySQL), featuring a complete RESTful primary API, a read-focused GraphQL secondary adapter, stateless JWT security, concurrency-safe digital licensing, hybrid auto-expiration, and RFC 9457 error handling.
+API & Backend Architecture Design Package for the **E-Library Service** (Java 21 · Spring Boot 3 · PostgreSQL 16), featuring a complete RESTful primary API, a read-focused GraphQL secondary adapter, stateless JWT security, concurrency-safe digital licensing, hybrid auto-expiration, and RFC 9457 error handling.
 
 ## Documentation & Specifications
 
@@ -19,7 +19,9 @@ API & Backend Architecture Design Package for the **E-Library Service** (Java 21
   - Atomic conditional license decrements (`WHERE available_copies > 0`), partial unique index on active user+book loans, row-locked per-user quota checks (max 5 active loans), and atomic `WHERE status = 'ACTIVE'` transitions on return vs. expiry.
   - Lazy on-demand reclamation on borrow (zero false-409 lag) paired with a `@Scheduled` background sweep.
   - Optional `Idempotency-Key` header on `POST /api/v1/loans` persisted in `idempotency_keys` within the same `@Transactional` boundary, plus naturally idempotent `POST /api/v1/loans/{loanId}/return`.
+- **Bilingual Catalog Search (`CatalogSearchPort`):** PostgreSQL 16 `pg_trgm` GIN index on `search_text` (`title + authors + isbn + issn`) for fast indexed English & CJK substring matching, cleanly swappable to Elasticsearch/OpenSearch at Stage 2/3 scale.
 - **Standardized Error Contract:** RFC 9457 Problem Details (`application/problem+json`) with canonical `errorCode`, `traceId`, `timestamp`, and `fieldErrors[]`, mirrored in GraphQL `errors[].extensions`.
+- **Production HA & Throughput Blueprint:** Documented baseline throughput ceilings, exact Redis Lua / distributed-lock triggers, and multi-AZ resilience in [docs/api-design.md](docs/api-design.md).
 
 ## Repository Structure
 
@@ -42,4 +44,4 @@ Once implemented, the Java 21 / Spring Boot 3 service maps directly onto the hex
 - `com.elibrary.adapter.in.scheduler` (`@Scheduled` loan expiry reclamation)
 - `com.elibrary.application` (use-case ports & transactional services)
 - `com.elibrary.domain` (pure domain models, rules & typed exceptions)
-- `com.elibrary.adapter.out.persistence` (Spring Data JPA + PostgreSQL/MySQL)
+- `com.elibrary.adapter.out.persistence` (Spring Data JPA + PostgreSQL 16)
