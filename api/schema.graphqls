@@ -1,0 +1,188 @@
+# ==============================================================================
+# E-Library Service — Secondary GraphQL Adapter Schema (Spring for GraphQL)
+# ==============================================================================
+# Architectural Role:
+#   - Read-focused GraphQL adapter over the EXACT same Application Services as REST.
+#   - Transactional / idempotent write commands (borrow, return) remain on REST
+#     (`POST /api/v1/loans`, `POST /api/v1/loans/{loanId}/return`) so HTTP status
+#     codes, Location headers, and Idempotency-Key replay stay clean and idiomatic.
+#   - Demonstrates N+1 query prevention via Spring for GraphQL `@BatchMapping`
+#     (DataLoader) on `Loan.book`.
+#
+# Error Contract:
+#   - Exceptions map via `DataFetcherExceptionResolverAdapter` into standard
+#     GraphQL `errors[]` entries carrying:
+#       extensions: {
+#         errorCode: "UNAUTHORIZED" | "RESOURCE_NOT_FOUND" | "VALIDATION_FAILED" | "INTERNAL_ERROR",
+#         classification: "UNAUTHORIZED" | "NOT_FOUND" | "BAD_REQUEST" | "INTERNAL_ERROR",
+#         traceId: "<trace-id>",
+#         timestamp: "<iso-8601-utc>"
+#       }
+# ==============================================================================
+
+"""RFC 4122 / UUIDv7 string identifier (e.g. 01944a2b-1111-7000-8000-000000000101)."""
+scalar UUID
+
+"""ISO-8601 calendar date (YYYY-MM-DD)."""
+scalar Date
+
+"""ISO-8601 UTC timestamp (e.g. 2026-12-28T07:00:00Z)."""
+scalar DateTime
+
+"""Digital publication category in the unified catalog model."""
+enum ContentType {
+  EBOOK
+  PERIODICAL
+}
+
+"""Persisted lifecycle state of a single-book digital loan."""
+enum LoanStatus {
+  ACTIVE
+  RETURNED
+  EXPIRED
+}
+
+"""Query filter for user loans (extends LoanStatus with ALL)."""
+enum LoanStatusFilter {
+  ACTIVE
+  RETURNED
+  EXPIRED
+  ALL
+}
+
+"""Allowlisted sort fields for catalog queries (prevents arbitrary column injection)."""
+enum BookSortField {
+  TITLE
+  PUBLISHED_DATE
+  AVAILABLE_COPIES
+  CREATED_AT
+}
+
+"""Allowlisted sort fields for loan queries."""
+enum LoanSortField {
+  BORROWED_AT
+  DUE_AT
+}
+
+enum SortDirection {
+  ASC
+  DESC
+}
+
+"""Unified digital catalog resource (E-Book or Periodical)."""
+type Book {
+  id: UUID!
+  title: String!
+  authors: [String!]!
+  contentType: ContentType!
+  category: String!
+  publisher: String!
+  publishedDate: Date!
+  description: String!
+  language: String!
+  pageCount: Int
+  """Present when contentType == EBOOK."""
+  isbn: String
+  """Present when contentType == PERIODICAL."""
+  issn: String
+  """Issue label (e.g. 'Vol. 69, No. 11') when contentType == PERIODICAL."""
+  issueNumber: String
+  totalCopies: Int!
+  availableCopies: Int!
+  """Computed convenience flag: availableCopies > 0."""
+  available: Boolean!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""
+Single-book loan aggregate.
+Performance note: `Loan.book` MUST be resolved via Spring for GraphQL `@BatchMapping`
+(backed by DataLoader / `WHERE id IN (...)`) so fetching N loans executes 1 batched
+book query instead of N+1 queries.
+"""
+type Loan {
+  id: UUID!
+  userId: UUID!
+  status: LoanStatus!
+  borrowedAt: DateTime!
+  dueAt: DateTime!
+  returnedAt: DateTime
+  expiredAt: DateTime
+  """Resolved in batch via @BatchMapping DataLoader to eliminate N+1 SQL queries."""
+  book: Book!
+}
+
+type PageInfo {
+  number: Int!
+  size: Int!
+  totalElements: Int!
+  totalPages: Int!
+  hasNext: Boolean!
+  hasPrevious: Boolean!
+}
+
+type BookPage {
+  items: [Book!]!
+  page: PageInfo!
+}
+
+type LoanPage {
+  items: [Loan!]!
+  page: PageInfo!
+}
+
+input BookFilterInput {
+  """Case-insensitive keyword search across title, authors, ISBN, and ISSN."""
+  q: String
+  contentType: ContentType
+  category: String
+  """When true, returns only books with availableCopies > 0."""
+  availableOnly: Boolean = false
+}
+
+input PageInput {
+  """Zero-based page index (must be >= 0)."""
+  number: Int = 0
+  """Page size (1..100)."""
+  size: Int = 20
+}
+
+input BookSortInput {
+  field: BookSortField = TITLE
+  direction: SortDirection = ASC
+}
+
+input LoanSortInput {
+  field: LoanSortField = BORROWED_AT
+  direction: SortDirection = DESC
+}
+
+type Query {
+  """
+  Public catalog browse query. Shares the exact same CatalogQueryService
+  as `GET /api/v1/books`.
+  """
+  books(
+    filter: BookFilterInput
+    page: PageInput
+    sort: BookSortInput
+  ): BookPage!
+
+  """
+  Public single-title detail query. Returns RESOURCE_NOT_FOUND in GraphQL errors[]
+  if the book does not exist.
+  """
+  book(id: UUID!): Book!
+
+  """
+  Authenticated user-scoped loan query (`@PreAuthorize("isAuthenticated()")`).
+  Caller identity is always derived from the verified JWT `sub` claim.
+  Loans with `dueAt <= now` are excluded when `status == ACTIVE`.
+  """
+  myLoans(
+    status: LoanStatusFilter = ACTIVE
+    page: PageInput
+    sort: LoanSortInput
+  ): LoanPage!
+}

@@ -1,0 +1,1097 @@
+openapi: "3.1.0"
+info:
+  title: E-Library Service API
+  version: 1.0.0
+  description: |
+    RESTful HTTP + JSON API for the E-Library Service (Primary Inbound Adapter).
+    Supports browsing digital publications (E-Books and Periodicals), querying detailed
+    metadata, borrowing finite concurrent digital licenses with idempotency and automatic
+    digital expiration, returning loans early, viewing borrowed items, and obtaining
+    short-lived signed reading access URLs.
+
+    Error responses conform to RFC 9457 Problem Details (`application/problem+json`).
+  contact:
+    name: E-Library Backend Engineering
+servers:
+  - url: http://localhost:8080
+    description: Local Spring Boot development server
+tags:
+  - name: Auth
+    description: Stateless JWT authentication for pre-seeded demo users
+  - name: Books
+    description: Public digital catalog browsing and metadata retrieval
+  - name: Loans
+    description: Authenticated borrowing, returning, active/historical loan queries, and reading access
+
+paths:
+  /api/v1/auth/token:
+    post:
+      tags: [Auth]
+      operationId: issueAuthToken
+      summary: Issue a stateless JWT Bearer token
+      description: |
+        Authenticates a pre-seeded demo user via username/password and issues a short-lived
+        HS256/RS256 JWT Bearer token containing the user's UUID in the `sub` claim.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthTokenRequest"
+            examples:
+              demoReader:
+                summary: Pre-seeded reader login
+                value:
+                  username: "alice@elibrary.dev"
+                  password: "Password123!"
+      responses:
+        "200":
+          description: JWT token issued successfully
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokenResponse"
+              examples:
+                tokenSuccess:
+                  value:
+                    accessToken: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMTk0NGEyYi04YzFkLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEifQ.signature"
+                    tokenType: "Bearer"
+                    expiresIn: 3600
+                    userId: "01944a2b-8c1d-7000-8000-000000000001"
+                    username: "alice@elibrary.dev"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/books:
+    get:
+      tags: [Books]
+      operationId: listBooks
+      summary: Browse digital books and periodicals
+      description: |
+        Public endpoint to browse and search the digital catalog with offset pagination,
+        allowlisted sorting, and optional filters (`q`, `contentType`, `category`, `availableOnly`).
+        Unavailable titles (`availableCopies == 0`) remain visible by default unless
+        `availableOnly=true` is specified.
+      security: []
+      parameters:
+        - name: q
+          in: query
+          description: Case-insensitive keyword search across title, authors, ISBN, and ISSN
+          required: false
+          schema:
+            type: string
+            maxLength: 120
+        - name: contentType
+          in: query
+          description: Filter by digital content type
+          required: false
+          schema:
+            $ref: "#/components/schemas/ContentType"
+        - name: category
+          in: query
+          description: Filter by exact category/genre (case-insensitive)
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+        - name: availableOnly
+          in: query
+          description: When true, only return titles with `availableCopies > 0`
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/SizeParam"
+        - name: sort
+          in: query
+          description: |
+            Allowlisted sort expression in `field,direction` format.
+            Allowed fields: `title`, `publishedDate`, `availableCopies`, `createdAt`.
+            Allowed directions: `asc`, `desc`.
+          required: false
+          schema:
+            type: string
+            default: "title,asc"
+            enum:
+              - "title,asc"
+              - "title,desc"
+              - "publishedDate,asc"
+              - "publishedDate,desc"
+              - "availableCopies,asc"
+              - "availableCopies,desc"
+              - "createdAt,asc"
+              - "createdAt,desc"
+      responses:
+        "200":
+          description: Paginated list of catalog items
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookPageResponse"
+              examples:
+                mixedCatalog:
+                  summary: Catalog page with an E-Book and a Periodical
+                  value:
+                    items:
+                      - id: "01944a2b-1111-7000-8000-000000000101"
+                        title: "Designing Data-Intensive Applications"
+                        authors: ["Martin Kleppmann"]
+                        contentType: "EBOOK"
+                        category: "Software Engineering"
+                        publisher: "O'Reilly Media"
+                        publishedDate: "2017-03-16"
+                        isbn: "9781449373320"
+                        issn: null
+                        issueNumber: null
+                        totalCopies: 5
+                        availableCopies: 3
+                        available: true
+                      - id: "01944a2b-2222-7000-8000-000000000202"
+                        title: "Communications of the ACM"
+                        authors: ["ACM Editorial Board"]
+                        contentType: "PERIODICAL"
+                        category: "Computer Science"
+                        publisher: "Association for Computing Machinery"
+                        publishedDate: "2026-11-01"
+                        isbn: null
+                        issn: "0001-0782"
+                        issueNumber: "Vol. 69, No. 11"
+                        totalCopies: 10
+                        availableCopies: 0
+                        available: false
+                    page:
+                      number: 0
+                      size: 20
+                      totalElements: 2
+                      totalPages: 1
+                      hasNext: false
+                      hasPrevious: false
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/books/{bookId}:
+    get:
+      tags: [Books]
+      operationId: getBookById
+      summary: Query detailed information for a specific book or periodical
+      description: |
+        Public endpoint returning full catalog metadata, description, language, page count,
+        type-specific identifiers (`isbn` or `issn`/`issueNumber`), and live license availability.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/BookIdPath"
+      responses:
+        "200":
+          description: Detailed book or periodical record
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookDetail"
+              examples:
+                ebookDetail:
+                  summary: E-Book detail
+                  value:
+                    id: "01944a2b-1111-7000-8000-000000000101"
+                    title: "Designing Data-Intensive Applications"
+                    authors: ["Martin Kleppmann"]
+                    contentType: "EBOOK"
+                    category: "Software Engineering"
+                    publisher: "O'Reilly Media"
+                    publishedDate: "2017-03-16"
+                    description: "The big ideas behind reliable, scalable, and maintainable systems."
+                    language: "en"
+                    pageCount: 616
+                    isbn: "9781449373320"
+                    issn: null
+                    issueNumber: null
+                    totalCopies: 5
+                    availableCopies: 3
+                    available: true
+                    createdAt: "2026-01-10T08:00:00Z"
+                    updatedAt: "2026-12-28T06:00:00Z"
+                periodicalDetail:
+                  summary: Periodical detail
+                  value:
+                    id: "01944a2b-2222-7000-8000-000000000202"
+                    title: "Communications of the ACM"
+                    authors: ["ACM Editorial Board"]
+                    contentType: "PERIODICAL"
+                    category: "Computer Science"
+                    publisher: "Association for Computing Machinery"
+                    publishedDate: "2026-11-01"
+                    description: "Monthly flagship journal covering computing research, engineering, and policy."
+                    language: "en"
+                    pageCount: 112
+                    isbn: null
+                    issn: "0001-0782"
+                    issueNumber: "Vol. 69, No. 11"
+                    totalCopies: 10
+                    availableCopies: 7
+                    available: true
+                    createdAt: "2026-11-01T00:00:00Z"
+                    updatedAt: "2026-12-28T06:15:00Z"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/loans:
+    post:
+      tags: [Loans]
+      operationId: borrowBook
+      summary: Borrow a digital book or periodical
+      description: |
+        Creates a single-book `ACTIVE` loan for the authenticated user (derived strictly from
+        the JWT `sub` claim) with a 14-day `dueAt` expiry.
+
+        Concurrency & Idempotency guarantees:
+        - Lazy reclamation: if `availableCopies == 0`, expired `ACTIVE` loans for `bookId`
+          (`dueAt <= now`) are reclaimed atomically inside the transaction before checking availability.
+        - Serializes per-user quota checks (max 5 concurrent active loans) and prevents duplicate
+          active borrows of the same book.
+        - Optional `Idempotency-Key` header is persisted atomically in `idempotency_keys` within
+          the same database transaction (24h TTL). Retrying with the same key and payload
+          replays the original `201 Created` response; reusing the key with a different payload
+          returns `422 Unprocessable Entity` (`IDEMPOTENCY_KEY_MISMATCH`).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLoanRequest"
+            examples:
+              borrowEbook:
+                value:
+                  bookId: "01944a2b-1111-7000-8000-000000000101"
+      responses:
+        "201":
+          description: Loan created (or replayed from an identical Idempotency-Key)
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoanResponse"
+              examples:
+                createdLoan:
+                  value:
+                    id: "01944a2b-9999-7000-8000-000000000901"
+                    userId: "01944a2b-8c1d-7000-8000-000000000001"
+                    status: "ACTIVE"
+                    borrowedAt: "2026-12-28T07:00:00Z"
+                    dueAt: "2027-01-11T07:00:00Z"
+                    returnedAt: null
+                    expiredAt: null
+                    book:
+                      id: "01944a2b-1111-7000-8000-000000000101"
+                      title: "Designing Data-Intensive Applications"
+                      authors: ["Martin Kleppmann"]
+                      contentType: "EBOOK"
+                      isbn: "9781449373320"
+                      issn: null
+                      issueNumber: null
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          description: Business rule or concurrency conflict (`BOOK_UNAVAILABLE`, `ALREADY_BORROWED`, `LOAN_LIMIT_EXCEEDED`, `REQUEST_IN_PROGRESS`)
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+              examples:
+                bookUnavailable:
+                  summary: No digital licenses available
+                  value:
+                    type: "https://api.elibrary.dev/errors/book-unavailable"
+                    title: "Book Unavailable"
+                    status: 409
+                    detail: "No available digital licenses remain for book 01944a2b-1111-7000-8000-000000000101."
+                    instance: "/api/v1/loans"
+                    errorCode: "BOOK_UNAVAILABLE"
+                    timestamp: "2026-12-28T07:00:00Z"
+                    traceId: "4bf92f3577b34da6a3ce929d0e0e4736"
+                alreadyBorrowed:
+                  summary: User already holds an active loan for this book
+                  value:
+                    type: "https://api.elibrary.dev/errors/already-borrowed"
+                    title: "Already Borrowed"
+                    status: 409
+                    detail: "You already hold an active loan for this title."
+                    instance: "/api/v1/loans"
+                    errorCode: "ALREADY_BORROWED"
+                    timestamp: "2026-12-28T07:00:01Z"
+                    traceId: "7b8f9c2e11a24b3c8d9e0f1a2b3c4d5e"
+                loanLimitExceeded:
+                  summary: User reached max 5 active loans
+                  value:
+                    type: "https://api.elibrary.dev/errors/loan-limit-exceeded"
+                    title: "Loan Limit Exceeded"
+                    status: 409
+                    detail: "Active loan limit of 5 reached. Return a book before borrowing another."
+                    instance: "/api/v1/loans"
+                    errorCode: "LOAN_LIMIT_EXCEEDED"
+                    timestamp: "2026-12-28T07:00:02Z"
+                    traceId: "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"
+                requestInProgress:
+                  summary: Concurrent request with same Idempotency-Key still executing
+                  value:
+                    type: "https://api.elibrary.dev/errors/request-in-progress"
+                    title: "Request In Progress"
+                    status: 409
+                    detail: "A request with this Idempotency-Key is currently being processed. Retry shortly."
+                    instance: "/api/v1/loans"
+                    errorCode: "REQUEST_IN_PROGRESS"
+                    timestamp: "2026-12-28T07:00:03Z"
+                    traceId: "11223344556677889900aabbccddeeff"
+        "422":
+          $ref: "#/components/responses/IdempotencyMismatchError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    get:
+      tags: [Loans]
+      operationId: listMyLoans
+      summary: View currently borrowed books (and optional loan history)
+      description: |
+        Returns paginated loans belonging to the authenticated user. Defaults to `status=ACTIVE`
+        to directly satisfy "view currently borrowed books". Loans whose `dueAt <= now` are
+        excluded from `ACTIVE` results immediately even before the background expiry sweep runs.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: Filter by loan lifecycle state (`ACTIVE` by default)
+          required: false
+          schema:
+            type: string
+            default: "ACTIVE"
+            enum: ["ACTIVE", "RETURNED", "EXPIRED", "ALL"]
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/SizeParam"
+        - name: sort
+          in: query
+          description: |
+            Allowlisted sort expression in `field,direction` format.
+            Allowed fields: `borrowedAt`, `dueAt`.
+          required: false
+          schema:
+            type: string
+            default: "borrowedAt,desc"
+            enum:
+              - "borrowedAt,desc"
+              - "borrowedAt,asc"
+              - "dueAt,asc"
+              - "dueAt,desc"
+      responses:
+        "200":
+          description: Paginated list of the user's loans
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoanPageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/loans/{loanId}:
+    get:
+      tags: [Loans]
+      operationId: getLoanById
+      summary: Get details of a specific loan owned by the authenticated user
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LoanIdPath"
+      responses:
+        "200":
+          description: Loan details
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoanResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/loans/{loanId}/return:
+    post:
+      tags: [Loans]
+      operationId: returnLoan
+      summary: Return a borrowed book early
+      description: |
+        Transitions an `ACTIVE` loan owned by the authenticated user to `RETURNED` and releases
+        its digital license (`availableCopies + 1`) atomically via `WHERE id = :loanId AND status = 'ACTIVE'`.
+
+        Naturally idempotent:
+        - If the loan is already `RETURNED`, returns `200 OK` without incrementing `availableCopies` again.
+        - If the loan is already `EXPIRED` (or `dueAt <= now`), transitions/returns `409 Conflict` (`LOAN_ALREADY_EXPIRED`).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LoanIdPath"
+      responses:
+        "200":
+          description: Loan returned (or already RETURNED)
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoanResponse"
+              examples:
+                returnedLoan:
+                  value:
+                    id: "01944a2b-9999-7000-8000-000000000901"
+                    userId: "01944a2b-8c1d-7000-8000-000000000001"
+                    status: "RETURNED"
+                    borrowedAt: "2026-12-28T07:00:00Z"
+                    dueAt: "2027-01-11T07:00:00Z"
+                    returnedAt: "2026-12-30T09:15:00Z"
+                    expiredAt: null
+                    book:
+                      id: "01944a2b-1111-7000-8000-000000000101"
+                      title: "Designing Data-Intensive Applications"
+                      authors: ["Martin Kleppmann"]
+                      contentType: "EBOOK"
+                      isbn: "9781449373320"
+                      issn: null
+                      issueNumber: null
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          description: Loan already expired and automatically reclaimed (`LOAN_ALREADY_EXPIRED`)
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+              examples:
+                loanAlreadyExpired:
+                  value:
+                    type: "https://api.elibrary.dev/errors/loan-already-expired"
+                    title: "Loan Already Expired"
+                    status: 409
+                    detail: "Loan 01944a2b-9999-7000-8000-000000000901 has already expired and its license was reclaimed."
+                    instance: "/api/v1/loans/01944a2b-9999-7000-8000-000000000901/return"
+                    errorCode: "LOAN_ALREADY_EXPIRED"
+                    timestamp: "2027-01-12T00:00:00Z"
+                    traceId: "aaabbbcccdddeeefff00011122233344"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/loans/{loanId}/access:
+    get:
+      tags: [Loans]
+      operationId: getReadingAccess
+      summary: Obtain short-lived digital reading access for an active loan
+      description: |
+        Verifies ownership (`loan.userId == sub`), `status == ACTIVE`, and `now < dueAt`.
+        Returns a mock short-lived signed `readerUrl` (15-minute TTL) for the web/mobile reader.
+        Revokes access immediately with `403 Forbidden` if the loan was returned (`LOAN_NOT_ACTIVE`)
+        or has expired (`LOAN_EXPIRED`).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LoanIdPath"
+      responses:
+        "200":
+          description: Short-lived reading access token and signed URL issued
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadingAccessResponse"
+              examples:
+                readingAccess:
+                  value:
+                    loanId: "01944a2b-9999-7000-8000-000000000901"
+                    bookId: "01944a2b-1111-7000-8000-000000000101"
+                    readerUrl: "https://reader.elibrary.dev/view/01944a2b-1111-7000-8000-000000000101?token=sig_9f8e7d6c5b4a"
+                    expiresAt: "2026-12-28T07:15:00Z"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          description: Access denied (`FORBIDDEN`, `LOAN_NOT_ACTIVE`, or `LOAN_EXPIRED`)
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/X-Trace-Id"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+              examples:
+                loanExpired:
+                  summary: Loan past dueAt or EXPIRED
+                  value:
+                    type: "https://api.elibrary.dev/errors/loan-expired"
+                    title: "Loan Expired"
+                    status: 403
+                    detail: "Reading access revoked because loan 01944a2b-9999-7000-8000-000000000901 expired at 2027-01-11T07:00:00Z."
+                    instance: "/api/v1/loans/01944a2b-9999-7000-8000-000000000901/access"
+                    errorCode: "LOAN_EXPIRED"
+                    timestamp: "2027-01-11T07:00:05Z"
+                    traceId: "ffffeeeeddddccccbbbbaaaa99998888"
+                loanNotActive:
+                  summary: Loan already returned
+                  value:
+                    type: "https://api.elibrary.dev/errors/loan-not-active"
+                    title: "Loan Not Active"
+                    status: 403
+                    detail: "Reading access is unavailable because this loan was returned."
+                    instance: "/api/v1/loans/01944a2b-9999-7000-8000-000000000901/access"
+                    errorCode: "LOAN_NOT_ACTIVE"
+                    timestamp: "2026-12-30T09:20:00Z"
+                    traceId: "1234567890abcdef1234567890abcdef"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Stateless JWT token obtained from `POST /api/v1/auth/token`.
+
+  parameters:
+    BookIdPath:
+      name: bookId
+      in: path
+      required: true
+      description: UUID of the book or periodical
+      schema:
+        type: string
+        format: uuid
+    LoanIdPath:
+      name: loanId
+      in: path
+      required: true
+      description: UUID of the loan
+      schema:
+        type: string
+        format: uuid
+    PageParam:
+      name: page
+      in: query
+      required: false
+      description: Zero-based page index
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    SizeParam:
+      name: size
+      in: query
+      required: false
+      description: Page size (capped at 100)
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Optional client-generated UUID/token (max 128 chars) used to safely retry `POST /api/v1/loans`
+        without creating duplicate loans on network timeouts (24-hour retention).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+
+  headers:
+    X-Trace-Id:
+      description: Distributed request correlation / trace identifier
+      schema:
+        type: string
+    Location:
+      description: URI of the newly created loan resource
+      schema:
+        type: string
+        format: uri
+
+  responses:
+    ValidationError:
+      description: Request parameters or payload failed validation (`VALIDATION_FAILED`)
+      headers:
+        X-Trace-Id:
+          $ref: "#/components/headers/X-Trace-Id"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+          examples:
+            validationFailed:
+              value:
+                type: "https://api.elibrary.dev/errors/validation-failed"
+                title: "Validation Failed"
+                status: 400
+                detail: "One or more request parameters failed validation."
+                instance: "/api/v1/books"
+                errorCode: "VALIDATION_FAILED"
+                timestamp: "2026-12-28T07:00:00Z"
+                traceId: "c1d2e3f4a5b67890c1d2e3f4a5b67890"
+                fieldErrors:
+                  - field: "size"
+                    message: "must be less than or equal to 100"
+                    rejectedValue: 500
+    UnauthorizedError:
+      description: Missing, invalid, or expired authentication credentials (`UNAUTHORIZED`)
+      headers:
+        X-Trace-Id:
+          $ref: "#/components/headers/X-Trace-Id"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+          examples:
+            unauthorized:
+              value:
+                type: "https://api.elibrary.dev/errors/unauthorized"
+                title: "Unauthorized"
+                status: 401
+                detail: "Authentication is required or the provided credentials are invalid."
+                instance: "/api/v1/loans"
+                errorCode: "UNAUTHORIZED"
+                timestamp: "2026-12-28T07:00:00Z"
+                traceId: "d1e2f3a4b5c67890d1e2f3a4b5c67890"
+    ForbiddenError:
+      description: Authenticated user does not own the target resource (`FORBIDDEN`)
+      headers:
+        X-Trace-Id:
+          $ref: "#/components/headers/X-Trace-Id"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+          examples:
+            forbidden:
+              value:
+                type: "https://api.elibrary.dev/errors/forbidden"
+                title: "Forbidden"
+                status: 403
+                detail: "You do not have permission to access this loan."
+                instance: "/api/v1/loans/01944a2b-9999-7000-8000-000000000999"
+                errorCode: "FORBIDDEN"
+                timestamp: "2026-12-28T07:00:00Z"
+                traceId: "e1f2a3b4c5d67890e1f2a3b4c5d67890"
+    NotFoundError:
+      description: Requested resource was not found (`RESOURCE_NOT_FOUND`)
+      headers:
+        X-Trace-Id:
+          $ref: "#/components/headers/X-Trace-Id"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+          examples:
+            notFound:
+              value:
+                type: "https://api.elibrary.dev/errors/resource-not-found"
+                title: "Resource Not Found"
+                status: 404
+                detail: "Book with id 01944a2b-0000-7000-8000-000000000000 was not found."
+                instance: "/api/v1/books/01944a2b-0000-7000-8000-000000000000"
+                errorCode: "RESOURCE_NOT_FOUND"
+                timestamp: "2026-12-28T07:00:00Z"
+                traceId: "f1a2b3c4d5e67890f1a2b3c4d5e67890"
+    IdempotencyMismatchError:
+      description: Idempotency-Key reused with a different request payload (`IDEMPOTENCY_KEY_MISMATCH`)
+      headers:
+        X-Trace-Id:
+          $ref: "#/components/headers/X-Trace-Id"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+          examples:
+            idempotencyMismatch:
+              value:
+                type: "https://api.elibrary.dev/errors/idempotency-key-mismatch"
+                title: "Idempotency Key Mismatch"
+                status: 422
+                detail: "The provided Idempotency-Key was previously used with a different request payload."
+                instance: "/api/v1/loans"
+                errorCode: "IDEMPOTENCY_KEY_MISMATCH"
+                timestamp: "2026-12-28T07:00:00Z"
+                traceId: "a1b2c3d4e5f67890a1b2c3d4e5f67890"
+    InternalError:
+      description: Unexpected server error (`INTERNAL_ERROR`)
+      headers:
+        X-Trace-Id:
+          $ref: "#/components/headers/X-Trace-Id"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+          examples:
+            internalError:
+              value:
+                type: "https://api.elibrary.dev/errors/internal-error"
+                title: "Internal Server Error"
+                status: 500
+                detail: "An unexpected internal error occurred. Reference the traceId when reporting."
+                instance: "/api/v1/loans"
+                errorCode: "INTERNAL_ERROR"
+                timestamp: "2026-12-28T07:00:00Z"
+                traceId: "99998888777766665555444433332222"
+
+  schemas:
+    ContentType:
+      type: string
+      enum: ["EBOOK", "PERIODICAL"]
+      description: Digital publication type
+
+    LoanStatus:
+      type: string
+      enum: ["ACTIVE", "RETURNED", "EXPIRED"]
+      description: Lifecycle state of a digital loan
+
+    AuthTokenRequest:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          format: email
+          example: "alice@elibrary.dev"
+        password:
+          type: string
+          format: password
+          minLength: 8
+          example: "Password123!"
+
+    AuthTokenResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn, userId, username]
+      properties:
+        accessToken:
+          type: string
+        tokenType:
+          type: string
+          enum: ["Bearer"]
+        expiresIn:
+          type: integer
+          format: int64
+          description: Token lifetime in seconds
+        userId:
+          type: string
+          format: uuid
+        username:
+          type: string
+          format: email
+
+    BookSummary:
+      type: object
+      required:
+        - id
+        - title
+        - authors
+        - contentType
+        - category
+        - publisher
+        - publishedDate
+        - totalCopies
+        - availableCopies
+        - available
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        authors:
+          type: array
+          items:
+            type: string
+        contentType:
+          $ref: "#/components/schemas/ContentType"
+        category:
+          type: string
+        publisher:
+          type: string
+        publishedDate:
+          type: string
+          format: date
+        isbn:
+          type: ["string", "null"]
+          description: Present when `contentType` is `EBOOK`
+        issn:
+          type: ["string", "null"]
+          description: Present when `contentType` is `PERIODICAL`
+        issueNumber:
+          type: ["string", "null"]
+          description: Issue label (e.g. `Vol. 69, No. 11`) when `contentType` is `PERIODICAL`
+        totalCopies:
+          type: integer
+          minimum: 0
+        availableCopies:
+          type: integer
+          minimum: 0
+        available:
+          type: boolean
+          description: Convenience flag equal to `availableCopies > 0`
+
+    BookDetail:
+      allOf:
+        - $ref: "#/components/schemas/BookSummary"
+        - type: object
+          required: [description, language, createdAt, updatedAt]
+          properties:
+            description:
+              type: string
+            language:
+              type: string
+              description: ISO 639-1 language code
+              example: "en"
+            pageCount:
+              type: ["integer", "null"]
+              minimum: 1
+            createdAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+
+    CreateLoanRequest:
+      type: object
+      required: [bookId]
+      additionalProperties: false
+      properties:
+        bookId:
+          type: string
+          format: uuid
+          description: UUID of the book or periodical to borrow
+
+    LoanBookSummary:
+      type: object
+      required: [id, title, authors, contentType]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        authors:
+          type: array
+          items:
+            type: string
+        contentType:
+          $ref: "#/components/schemas/ContentType"
+        isbn:
+          type: ["string", "null"]
+        issn:
+          type: ["string", "null"]
+        issueNumber:
+          type: ["string", "null"]
+
+    LoanResponse:
+      type: object
+      required: [id, userId, status, borrowedAt, dueAt, book]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/LoanStatus"
+        borrowedAt:
+          type: string
+          format: date-time
+        dueAt:
+          type: string
+          format: date-time
+        returnedAt:
+          type: ["string", "null"]
+          format: date-time
+        expiredAt:
+          type: ["string", "null"]
+          format: date-time
+        book:
+          $ref: "#/components/schemas/LoanBookSummary"
+
+    ReadingAccessResponse:
+      type: object
+      required: [loanId, bookId, readerUrl, expiresAt]
+      properties:
+        loanId:
+          type: string
+          format: uuid
+        bookId:
+          type: string
+          format: uuid
+        readerUrl:
+          type: string
+          format: uri
+          description: Short-lived signed URL for the digital content reader
+        expiresAt:
+          type: string
+          format: date-time
+
+    PageMetadata:
+      type: object
+      required: [number, size, totalElements, totalPages, hasNext, hasPrevious]
+      properties:
+        number:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+        totalElements:
+          type: integer
+          format: int64
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+        hasNext:
+          type: boolean
+        hasPrevious:
+          type: boolean
+
+    BookPageResponse:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookSummary"
+        page:
+          $ref: "#/components/schemas/PageMetadata"
+
+    LoanPageResponse:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LoanResponse"
+        page:
+          $ref: "#/components/schemas/PageMetadata"
+
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+        rejectedValue:
+          description: Rejected input value (omitted for sensitive fields)
+
+    ProblemDetail:
+      type: object
+      description: RFC 9457 Problem Details payload extended with E-Library domain metadata
+      required: [type, title, status, detail, instance, errorCode, timestamp, traceId]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        errorCode:
+          type: string
+          enum:
+            - "VALIDATION_FAILED"
+            - "UNAUTHORIZED"
+            - "FORBIDDEN"
+            - "LOAN_NOT_ACTIVE"
+            - "LOAN_EXPIRED"
+            - "RESOURCE_NOT_FOUND"
+            - "BOOK_UNAVAILABLE"
+            - "ALREADY_BORROWED"
+            - "LOAN_LIMIT_EXCEEDED"
+            - "LOAN_ALREADY_EXPIRED"
+            - "REQUEST_IN_PROGRESS"
+            - "IDEMPOTENCY_KEY_MISMATCH"
+            - "INTERNAL_ERROR"
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+        fieldErrors:
+          type: array
+          items:
+            $ref: "#/components/schemas/FieldError"
