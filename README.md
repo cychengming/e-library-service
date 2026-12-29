@@ -143,7 +143,7 @@ src/main/java/com/elibrary/
 
 ## Testing Summary
 
-Run all **25 automated tests** (unit + real `postgres:16-alpine` **Testcontainers** integration tests):
+Run all **27 automated tests** (unit + real `postgres:16-alpine` **Testcontainers** integration tests):
 
 ```bash
 ./mvnw test                   # Windows PowerShell: .\mvnw.cmd test
@@ -151,7 +151,7 @@ Run all **25 automated tests** (unit + real `postgres:16-alpine` **Testcontainer
 
 - **Unit Tests (13):** `LoanCommandServiceTest` (9) and `ReadingAccessServiceTest` (4).
 - **Catalog & GraphQL Integration (7):** Bilingual `pg_trgm` search, allowlisted sorting, RFC 9457 errors, JWT GraphQL auth, and `@BatchMapping` N+1 prevention (verified `findAllByIds` invoked once per page).
-- **End-to-End Lifecycle & Multi-Threaded Concurrency (5):** Idempotency replay/`422` mismatch, hybrid lazy + batch expiry via `MutableClock`, plus multi-threaded `CountDownLatch` tests for **last-copy oversell**, **duplicate active borrow**, **5-loan quota race**, and **concurrent return / `SKIP LOCKED` expiry**.
+- **End-to-End Lifecycle & Multi-Threaded Concurrency (7):** Idempotency replay/`422` mismatch, hybrid lazy + `REQUIRES_NEW` past-due expiry via `MutableClock`, plus multi-threaded `CountDownLatch` tests for **last-copy oversell**, **duplicate active borrow**, **concurrent identical `Idempotency-Key` replay**, **5-loan quota race**, and **concurrent return / `SKIP LOCKED` expiry**.
 
 ---
 

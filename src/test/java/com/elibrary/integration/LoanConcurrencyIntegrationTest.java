@@ -165,6 +165,39 @@ class LoanConcurrencyIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(effJavaAvailable).isEqualTo(3);
     }
 
+    @Test
+    void concurrentIdenticalIdempotencyKey_replaysSingleLoanAndDecrementsOnce() throws Exception {
+        String aliceToken = loginAndGetToken("alice@elibrary.dev", "Password123!");
+        int threads = 5;
+
+        List<MvcResult> results = runConcurrently(threads, idx -> mockMvc.perform(post("/api/v1/loans")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .header("Idempotency-Key", "conc-idem-001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookId\":\"" + BOOK_DDIA_ID + "\"}"))
+                .andReturn());
+
+        List<Integer> statuses = results.stream().map(r -> r.getResponse().getStatus()).toList();
+        assertThat(statuses).containsOnly(201);
+
+        List<String> loanIds = new ArrayList<>();
+        for (MvcResult res : results) {
+            loanIds.add(objectMapper.readTree(res.getResponse().getContentAsString()).get("id").asText());
+        }
+        assertThat(loanIds).hasSize(threads);
+        assertThat(loanIds.stream().distinct().count()).isEqualTo(1);
+
+        Integer loanCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM loans WHERE user_id = ? AND book_id = ?",
+                Integer.class, ALICE_ID, BOOK_DDIA_ID);
+        Integer ddiaAvailable = jdbcTemplate.queryForObject(
+                "SELECT available_copies FROM books WHERE id = ?",
+                Integer.class, BOOK_DDIA_ID);
+
+        assertThat(loanCount).isEqualTo(1);
+        assertThat(ddiaAvailable).isEqualTo(4);
+    }
+
     private <T> List<T> runConcurrently(int threads, IntTask<T> task) throws Exception {
         ExecutorService executor = Executors.newFixedThreadPool(threads);
         CountDownLatch ready = new CountDownLatch(threads);
