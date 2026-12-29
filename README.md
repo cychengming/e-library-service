@@ -1,47 +1,139 @@
 # E-Library Service
 
-API & Backend Architecture Design Package for the **E-Library Service** (Java 21 · Spring Boot 3 · PostgreSQL 16), featuring a complete RESTful primary API, a read-focused GraphQL secondary adapter, stateless JWT security, concurrency-safe digital licensing, hybrid auto-expiration, and RFC 9457 error handling.
+A clean-architecture **Java 21 · Spring Boot 3.5 · PostgreSQL 16** backend service for browsing, borrowing, returning, and reading digital publications (**E-Books** and **Periodicals**), featuring a complete **RESTful Primary API** and a read-focused **GraphQL Secondary Adapter**.
 
-## Documentation & Specifications
+---
 
-- **Architecture & Engineering Design Spec:** [docs/api-design.md](docs/api-design.md)
-- **OpenAPI 3.1.0 Specification (REST Primary Adapter):** [api/openapi.yaml](api/openapi.yaml)
-- **GraphQL SDL Schema (Read-Only Secondary Adapter):** [api/schema.graphqls](api/schema.graphqls)
+## Documentation & API Contracts
 
-## Key Architectural Highlights
+- **Architecture & Engineering Spec:** [docs/api-design.md](docs/api-design.md)
+- **OpenAPI 3.1.0 Specification (REST):** [api/openapi.yaml](api/openapi.yaml)
+- **GraphQL SDL Schema:** [api/schema.graphqls](api/schema.graphqls)
+- **Interactive Swagger UI (when running):** `http://localhost:8080/swagger-ui.html`
+- **Interactive GraphiQL (when running):** `http://localhost:8080/graphiql`
 
-- **Clean / Hexagonal Architecture:** Protocol-agnostic Application Services sit behind two inbound adapters:
-  - **REST (`/api/v1/**`):** Complete CRUD/command contract for auth, catalog browsing, single-book borrowing, early returns, active/historical loans, and signed reading access URLs.
-  - **GraphQL (`/graphql`):** Read-focused queries (`books`, `book`, `myLoans`) using Spring for GraphQL `@BatchMapping` (DataLoader) to eliminate N+1 SQL queries.
-- **Stateless JWT Authentication:** Spring Security Bearer auth via `POST /api/v1/auth/token` for pre-seeded demo users; `userId` is always derived from the verified JWT `sub` claim.
-- **Unified Catalog Domain:** `EBOOK` (`isbn`) and `PERIODICAL` (`issn`, `issueNumber`) modeled cleanly under `/api/v1/books` with finite concurrent digital licenses (`totalCopies`, `availableCopies`).
-- **Concurrency & Hybrid Auto-Revocation (`ACTIVE -> RETURNED | EXPIRED`):**
-  - Atomic conditional license decrements (`WHERE available_copies > 0`), partial unique index on active user+book loans, row-locked per-user quota checks (max 5 active loans), and atomic `WHERE status = 'ACTIVE'` transitions on return vs. expiry.
-  - Lazy on-demand reclamation on borrow (zero false-409 lag) paired with a `@Scheduled` background sweep.
-  - Optional `Idempotency-Key` header on `POST /api/v1/loans` persisted in `idempotency_keys` within the same `@Transactional` boundary, plus naturally idempotent `POST /api/v1/loans/{loanId}/return`.
-- **Bilingual Catalog Search (`CatalogSearchPort`):** PostgreSQL 16 `pg_trgm` GIN index on `search_text` (`title + authors + isbn + issn`) for fast indexed English & CJK substring matching, cleanly swappable to Elasticsearch/OpenSearch at Stage 2/3 scale.
-- **Standardized Error Contract:** RFC 9457 Problem Details (`application/problem+json`) with canonical `errorCode`, `traceId`, `timestamp`, and `fieldErrors[]`, mirrored in GraphQL `errors[].extensions`.
-- **Production HA & Throughput Blueprint:** Documented baseline throughput ceilings, exact Redis Lua / distributed-lock triggers, and multi-AZ resilience in [docs/api-design.md](docs/api-design.md).
+---
 
-## Repository Structure
+## Quick Start
 
-```text
-.
-├── api/
-│   ├── openapi.yaml        # OpenAPI 3.1.0 specification (8 operations across 7 paths)
-│   └── schema.graphqls     # GraphQL SDL schema (read-only adapter + DataLoader notes)
-├── docs/
-│   └── api-design.md       # Full architecture, ERD, sequence flows, error catalog & trade-offs
-├── .gitignore
-└── README.md
+### Prerequisites
+- **Java 21 LTS**
+- **Docker** (for PostgreSQL 16 via Docker Compose and Testcontainers integration tests)
+
+### 1. Start PostgreSQL 16
+
+```bash
+docker compose up -d
 ```
 
-## Planned Spring Boot 3 Implementation Layout
+### 2. Run the Application
 
-Once implemented, the Java 21 / Spring Boot 3 service maps directly onto the hexagonal package structure documented in [docs/api-design.md](docs/api-design.md):
-- `com.elibrary.adapter.in.rest` (Spring MVC + `ProblemDetail` exception handler)
-- `com.elibrary.adapter.in.graphql` (`@QueryMapping` + `@BatchMapping`)
-- `com.elibrary.adapter.in.scheduler` (`@Scheduled` loan expiry reclamation)
-- `com.elibrary.application` (use-case ports & transactional services)
-- `com.elibrary.domain` (pure domain models, rules & typed exceptions)
-- `com.elibrary.adapter.out.persistence` (Spring Data JPA + PostgreSQL 16)
+```bash
+./mvnw spring-boot:run
+# Windows PowerShell:
+.\mvnw.cmd spring-boot:run
+```
+
+Flyway automatically creates the schema (`V1__init_schema.sql` with `pg_trgm` GIN & partial unique indexes) and seeds demo users and 8 catalog titles (`V2__seed_demo_data.sql`).
+
+### 3. Run Unit, Integration & Concurrency Tests
+
+```bash
+./mvnw test
+# Windows PowerShell:
+.\mvnw.cmd test
+```
+
+> Integration and multi-threaded concurrency tests spin up a real `postgres:16-alpine` instance via **Testcontainers** (ensure Docker is running).
+
+---
+
+## Pre-Seeded Demo Accounts
+
+| Username | Password | Role / Scope |
+| :--- | :--- | :--- |
+| `alice@elibrary.dev` | `Password123!` | Authenticated reader |
+| `bob@elibrary.dev` | `Password123!` | Authenticated reader |
+| `charlie@elibrary.dev` | `Password123!` | Authenticated reader |
+
+---
+
+## Sample API Usage
+
+### 1. Authenticate (JWT Bearer)
+
+```bash
+TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/token \
+  -H "Content-Type: application/json" \
+  -d '{"username":"alice@elibrary.dev","password":"Password123!"}' | jq -r .accessToken)
+```
+
+### 2. Browse & Search Catalog (Public)
+
+```bash
+# Search English or Traditional Chinese titles (PostgreSQL pg_trgm GIN index)
+curl "http://localhost:8080/api/v1/books?q=klepp&page=0&size=10&sort=publishedDate,desc"
+curl "http://localhost:8080/api/v1/books?q=%E7%B3%BB%E7%B5%B1%E8%A8%AD%E8%A8%88"
+
+# Filter Periodicals with available licenses
+curl "http://localhost:8080/api/v1/books?contentType=PERIODICAL&availableOnly=true"
+
+# Book details
+curl "http://localhost:8080/api/v1/books/01944a2b-1111-7000-8000-000000000101"
+```
+
+### 3. Borrow, Read, View Active Loans & Return (Authenticated)
+
+```bash
+# Borrow with Idempotency-Key (replaying the same key + payload returns the original 201 loan)
+curl -X POST http://localhost:8080/api/v1/loans \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: 7c9e6679-7425-40de-944b-e07fc1f90ae7" \
+  -H "Content-Type: application/json" \
+  -d '{"bookId":"01944a2b-1111-7000-8000-000000000101"}'
+
+# View currently borrowed books (default status=ACTIVE)
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/loans"
+
+# Obtain short-lived signed reading URL
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/loans/<LOAN_ID>/access"
+
+# Return early (naturally idempotent)
+curl -X POST -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/loans/<LOAN_ID>/return"
+```
+
+### 4. GraphQL Secondary Adapter (`/graphql`)
+
+```graphql
+query ReaderDashboard {
+  books(filter: { availableOnly: true }, page: { number: 0, size: 5 }) {
+    items { id title contentType availableCopies }
+    page { totalElements }
+  }
+  myLoans(status: ACTIVE) {
+    items {
+      id
+      dueAt
+      book { id title isbn issn } # Resolved via @BatchMapping DataLoader (zero N+1)
+    }
+  }
+}
+```
+
+---
+
+## Architecture & Engineering Trade-offs
+
+1. **Clean / Hexagonal Architecture:** Domain models and application services (`com.elibrary.domain`, `com.elibrary.application`) have zero dependency on HTTP, GraphQL, or JPA. REST and GraphQL share the exact same application services.
+2. **Unified Catalog Model (`EBOOK` | `PERIODICAL`):** Single `books` table and `/api/v1/books` resource with `contentType` and nullable `isbn` / `issn` / `issueNumber`—avoiding premature polymorphic table joins.
+3. **Finite Digital Licenses & Concurrency Safety:**
+   - **Last-copy oversell:** Atomic `UPDATE books SET available_copies = available_copies - 1 WHERE id = :bookId AND available_copies > 0` + DB `CHECK` constraint.
+   - **Duplicate active borrow:** Partial unique index `UNIQUE (user_id, book_id) WHERE status = 'ACTIVE'`.
+   - **Quota race (max 5 loans):** Per-user row lock `SELECT ... FOR UPDATE` on `users`.
+   - **Return vs. auto-expiry race:** Atomic `UPDATE loans SET status = ... WHERE id = :loanId AND status = 'ACTIVE'` transitions before releasing copies.
+4. **Hybrid Digital Expiration (`ACTIVE -> RETURNED | EXPIRED`):** 14-day automatic digital revocation enforced via lazy reclamation during `borrowBook` (zero false-`409` lag) plus a `@Scheduled` `FOR UPDATE SKIP LOCKED` sweep.
+5. **DB-Backed Idempotency:** Optional `Idempotency-Key` stored in `idempotency_keys` inside the same `@Transactional` boundary (`201` replay on retry, `422 IDEMPOTENCY_KEY_MISMATCH` on payload mismatch).
+6. **Bilingual Search (`CatalogSearchPort`):** Stage 1 uses PostgreSQL 16 `pg_trgm` GIN index on `search_text` for English & Traditional Chinese substring matching; swappable to Elasticsearch/OpenSearch without touching domain or controller code.
+7. **RFC 9457 Error Contract:** `application/problem+json` with canonical `errorCode`, `traceId`, `timestamp`, and `fieldErrors[]`, mirrored in GraphQL `errors[].extensions`.
+
+For detailed sequence diagrams, throughput baselines, Redis/distributed-lock scaling thresholds, and HA design, see [docs/api-design.md](docs/api-design.md).

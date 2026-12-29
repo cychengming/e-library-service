@@ -1,0 +1,27 @@
+package com.elibrary.config;
+
+import graphql.analysis.MaxQueryDepthInstrumentation;
+import graphql.scalars.ExtendedScalars;
+import org.springframework.boot.autoconfigure.graphql.GraphQlSourceBuilderCustomizer;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.graphql.execution.RuntimeWiringConfigurer;
+
+@Configuration
+public class GraphQlConfig {
+
+    @Bean
+    public RuntimeWiringConfigurer runtimeWiringConfigurer() {
+        return wiringBuilder -> wiringBuilder
+                .scalar(ExtendedScalars.UUID)
+                .scalar(ExtendedScalars.Date)
+                .scalar(ExtendedScalars.DateTime);
+    }
+
+    @Bean
+    public GraphQlSourceBuilderCustomizer maxQueryDepthCustomizer() {
+        return builder -> builder.configureGraphQl(graphQlBuilder ->
+                graphQlBuilder.instrumentation(new MaxQueryDepthInstrumentation(6))
+        );
+    }
+}
