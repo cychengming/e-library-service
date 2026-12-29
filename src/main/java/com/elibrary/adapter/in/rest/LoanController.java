@@ -12,6 +12,7 @@ import com.elibrary.domain.model.LoanDetails;
 import com.elibrary.domain.model.LoanSortField;
 import com.elibrary.domain.model.LoanStatusFilter;
 import com.elibrary.domain.model.SortDirection;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -31,6 +32,7 @@ import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/loans")
+@SecurityRequirement(name = "bearerAuth")
 public class LoanController {
 
     private final LoanCommandService loanCommandService;
