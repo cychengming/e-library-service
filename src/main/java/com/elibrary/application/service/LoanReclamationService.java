@@ -4,13 +4,14 @@ import com.elibrary.application.port.out.BookInventoryPort;
 import com.elibrary.application.port.out.LoanRepositoryPort;
 import com.elibrary.domain.model.Loan;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -44,7 +45,8 @@ public class LoanReclamationService {
         return transitionAndRelease(loanRepository.findExpiredActiveLoansForBookForUpdate(bookId, now), now);
     }
 
-    @Transactional
+    /** Runs in its own transaction so throwing 409 LOAN_ALREADY_EXPIRED in returnLoan does not roll back expiry. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void expireSingleLoanIfActive(UUID loanId, UUID bookId, Instant now) {
         if (loanRepository.markExpiredIfActive(loanId, now)) {
             bookInventory.releaseCopies(bookId, 1);
@@ -62,7 +64,8 @@ public class LoanReclamationService {
         if (expiredCandidates.isEmpty()) {
             return 0;
         }
-        Map<UUID, Integer> releasedPerBook = new HashMap<>();
+        // TreeMap guarantees canonical ascending UUID lock order on `books` rows, preventing AB-BA deadlocks.
+        Map<UUID, Integer> releasedPerBook = new TreeMap<>();
         int reclaimedTotal = 0;
         for (Loan candidate : expiredCandidates) {
             if (loanRepository.markExpiredIfActive(candidate.id(), now)) {

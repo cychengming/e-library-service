@@ -155,8 +155,6 @@ class LoanFlowAndIdempotencyIntegrationTest extends AbstractPostgresIntegrationT
         // Advance another 15 days and verify background batch sweep reclaims Bob's loan cleanly
         mutableClock.advanceBy(Duration.ofDays(15));
         bobToken = loginAndGetToken("bob@elibrary.dev", "Password123!");
-        aliceToken = loginAndGetToken("alice@elibrary.dev", "Password123!");
-        bobToken = loginAndGetToken("bob@elibrary.dev", "Password123!");
         int reclaimed = reclamationService.reclaimExpiredLoansBatch(100);
         assertThat(reclaimed).isEqualTo(1);
 
@@ -170,5 +168,37 @@ class LoanFlowAndIdempotencyIntegrationTest extends AbstractPostgresIntegrationT
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.items[0].status").value("EXPIRED"));
+    }
+
+    @Test
+    void returnLoan_onPastDueActiveLoan_commitsExpiryAndReleasesCopyDespite409() throws Exception {
+        String aliceToken = loginAndGetToken("alice@elibrary.dev", "Password123!");
+
+        MvcResult borrowRes = mockMvc.perform(post("/api/v1/loans")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookId\":\"" + BOOK_CLEAN_ARCH_ID + "\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String loanId = objectMapper.readTree(borrowRes.getResponse().getContentAsString()).get("id").asText();
+
+        mutableClock.advanceBy(Duration.ofDays(15));
+        aliceToken = loginAndGetToken("alice@elibrary.dev", "Password123!");
+
+        mockMvc.perform(post("/api/v1/loans/{loanId}/return", loanId)
+                        .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LOAN_ALREADY_EXPIRED"));
+
+        String status = jdbcTemplate.queryForObject(
+                "SELECT status FROM loans WHERE id = ?::uuid", String.class, loanId);
+        Object expiredAt = jdbcTemplate.queryForObject(
+                "SELECT expired_at FROM loans WHERE id = ?::uuid", Object.class, loanId);
+        Integer available = jdbcTemplate.queryForObject(
+                "SELECT available_copies FROM books WHERE id = ?", Integer.class, BOOK_CLEAN_ARCH_ID);
+
+        assertThat(status).isEqualTo("EXPIRED");
+        assertThat(expiredAt).isNotNull();
+        assertThat(available).isEqualTo(1);
     }
 }
