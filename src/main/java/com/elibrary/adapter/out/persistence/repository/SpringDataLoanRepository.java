@@ -51,7 +51,7 @@ public interface SpringDataLoanRepository extends JpaRepository<LoanEntity, UUID
     @Query(
             value = "SELECT * FROM loans " +
                     "WHERE user_id = :userId AND status = 'ACTIVE' AND due_at <= :now " +
-                    "ORDER BY due_at ASC FOR UPDATE",
+                    "ORDER BY due_at ASC, id ASC FOR UPDATE",
             nativeQuery = true
     )
     List<LoanEntity> findExpiredActiveLoansForUserForUpdate(
@@ -62,7 +62,7 @@ public interface SpringDataLoanRepository extends JpaRepository<LoanEntity, UUID
     @Query(
             value = "SELECT * FROM loans " +
                     "WHERE book_id = :bookId AND status = 'ACTIVE' AND due_at <= :now " +
-                    "ORDER BY due_at ASC FOR UPDATE",
+                    "ORDER BY due_at ASC, id ASC FOR UPDATE",
             nativeQuery = true
     )
     List<LoanEntity> findExpiredActiveLoansForBookForUpdate(
@@ -73,7 +73,7 @@ public interface SpringDataLoanRepository extends JpaRepository<LoanEntity, UUID
     @Query(
             value = "SELECT * FROM loans " +
                     "WHERE status = 'ACTIVE' AND due_at <= :now " +
-                    "ORDER BY due_at ASC LIMIT :batchSize FOR UPDATE SKIP LOCKED",
+                    "ORDER BY due_at ASC, id ASC LIMIT :batchSize FOR UPDATE SKIP LOCKED",
             nativeQuery = true
     )
     List<LoanEntity> findExpiredActiveLoansBatchSkipLocked(
