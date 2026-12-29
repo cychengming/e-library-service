@@ -4,13 +4,21 @@ A clean-architecture **Java 21 · Spring Boot 3.5 · PostgreSQL 16** backend ser
 
 ---
 
-## Documentation & API Contracts
+## Requirements-to-Endpoints Mapping
+
+| Requirement | Endpoint / Operation | Auth |
+| :--- | :--- | :--- |
+| **Browse books & periodicals** | `GET /api/v1/books` · GraphQL `Query.books` | Public |
+| **Query book details** | `GET /api/v1/books/{bookId}` · GraphQL `Query.book` | Public |
+| **Borrow a book** | `POST /api/v1/loans` *(optional `Idempotency-Key`)* | JWT Bearer |
+| **Return a book** | `POST /api/v1/loans/{loanId}/return` | JWT Bearer |
+| **View currently borrowed books** | `GET /api/v1/loans` *(default `status=ACTIVE`)* · GraphQL `Query.myLoans` | JWT Bearer |
+| **Read digital content (Overview)** | `GET /api/v1/loans/{loanId}/access` *(short-lived signed `readerUrl`)* | JWT Bearer |
 
 - **Architecture & Engineering Spec:** [docs/api-design.md](docs/api-design.md)
-- **OpenAPI 3.1.0 Specification (REST):** [api/openapi.yaml](api/openapi.yaml)
+- **OpenAPI 3.1.0 Specification:** [api/openapi.yaml](api/openapi.yaml)
 - **GraphQL SDL Schema:** [api/schema.graphqls](api/schema.graphqls)
-- **Interactive Swagger UI (when running):** `http://localhost:8080/swagger-ui.html`
-- **Interactive GraphiQL (when running):** `http://localhost:8080/graphiql`
+- **Interactive UIs (when running):** Swagger UI at `http://localhost:8080/swagger-ui.html` · GraphiQL at `http://localhost:8080/graphiql`
 
 ---
 
@@ -20,120 +28,140 @@ A clean-architecture **Java 21 · Spring Boot 3.5 · PostgreSQL 16** backend ser
 - **Java 21 LTS**
 - **Docker** (for PostgreSQL 16 via Docker Compose and Testcontainers integration tests)
 
-### 1. Start PostgreSQL 16
+### 1. Start PostgreSQL 16 & Run the Service
 
 ```bash
 docker compose up -d
+./mvnw spring-boot:run        # Windows PowerShell: .\mvnw.cmd spring-boot:run
 ```
 
-### 2. Run the Application
+Flyway creates the schema (`V1__init_schema.sql` with `pg_trgm` GIN and partial unique indexes) and seeds demo users + 8 catalog titles (`V2__seed_demo_data.sql`).
 
-```bash
-./mvnw spring-boot:run
-# Windows PowerShell:
-.\mvnw.cmd spring-boot:run
-```
+### 2. Test in Swagger UI (3 Steps)
 
-Flyway automatically creates the schema (`V1__init_schema.sql` with `pg_trgm` GIN & partial unique indexes) and seeds demo users and 8 catalog titles (`V2__seed_demo_data.sql`).
+1. Open `http://localhost:8080/swagger-ui.html` → expand **`POST /api/v1/auth/token`** and execute with `alice@elibrary.dev` / `Password123!`.
+2. Copy `accessToken` (`eyJ...`), click **Authorize**, and paste **only the token** (without typing `Bearer `).
+3. Call `POST /api/v1/loans`—leave `Idempotency-Key` blank for a normal borrow, or enter any client-generated string (e.g. `demo-001`) to test retry replay (`201`) and payload mismatch (`422`).
 
-### 3. Run Unit, Integration & Concurrency Tests
-
-```bash
-./mvnw test
-# Windows PowerShell:
-.\mvnw.cmd test
-```
-
-> Integration and multi-threaded concurrency tests spin up a real `postgres:16-alpine` instance via **Testcontainers** (ensure Docker is running).
+> **GraphiQL Tip:** Open `http://localhost:8080/graphiql`. Public `books` / `book` queries work without auth; for `myLoans`, add `{"Authorization": "Bearer <TOKEN>"}` in the **Headers** panel. Write mutations stay on REST so HTTP status codes, `Location` headers, and `Idempotency-Key` semantics remain idiomatic.
 
 ---
 
-## Pre-Seeded Demo Accounts
+## Pre-Seeded Demo Accounts & Seed Catalog
 
-| Username | Password | Role / Scope |
-| :--- | :--- | :--- |
-| `alice@elibrary.dev` | `Password123!` | Authenticated reader |
-| `bob@elibrary.dev` | `Password123!` | Authenticated reader |
-| `charlie@elibrary.dev` | `Password123!` | Authenticated reader |
+- **Demo Users** (password for all: `Password123!`): `alice@elibrary.dev`, `bob@elibrary.dev`, `charlie@elibrary.dev`
+
+| Book ID | Title | Type | Copies (`Avail / Total`) | Good Test Case |
+| :--- | :--- | :--- | :---: | :--- |
+| `01944a2b-1111-7000-8000-000000000101` | Designing Data-Intensive Applications | `EBOOK` | `5 / 5` | Standard borrow, English `q=klepp` |
+| `01944a2b-1111-7000-8000-000000000103` | Clean Architecture | `EBOOK` | **`1 / 1`** | Last-copy race & `BOOK_UNAVAILABLE` |
+| `01944a2b-1111-7000-8000-000000000105` | 高併發系統設計實戰 | `EBOOK` | `3 / 3` | Traditional Chinese `q=系統設計` (`pg_trgm`) |
+| `01944a2b-2222-7000-8000-000000000201` | Communications of the ACM | `PERIODICAL` | **`0 / 10`** | Unavailable item (`available: false`) |
+| `01944a2b-2222-7000-8000-000000000202` | IEEE Software — Cloud Native Architecture | `PERIODICAL` | `6 / 6` | `contentType=PERIODICAL&availableOnly=true` |
+
+*(Plus 3 more seeded `EBOOK` titles in `V2__seed_demo_data.sql` for pagination and 5-loan quota testing.)*
 
 ---
 
 ## Sample API Usage
 
-### 1. Authenticate (JWT Bearer)
-
 ```bash
+# 1. Authenticate
 TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/token \
   -H "Content-Type: application/json" \
   -d '{"username":"alice@elibrary.dev","password":"Password123!"}' | jq -r .accessToken)
-```
 
-### 2. Browse & Search Catalog (Public)
-
-```bash
-# Search English or Traditional Chinese titles (PostgreSQL pg_trgm GIN index)
+# 2. Browse & search (English / Traditional Chinese / Periodicals)
 curl "http://localhost:8080/api/v1/books?q=klepp&page=0&size=10&sort=publishedDate,desc"
-curl "http://localhost:8080/api/v1/books?q=%E7%B3%BB%E7%B5%B1%E8%A8%AD%E8%A8%88"
-
-# Filter Periodicals with available licenses
 curl "http://localhost:8080/api/v1/books?contentType=PERIODICAL&availableOnly=true"
 
-# Book details
-curl "http://localhost:8080/api/v1/books/01944a2b-1111-7000-8000-000000000101"
-```
-
-### 3. Borrow, Read, View Active Loans & Return (Authenticated)
-
-```bash
-# Borrow with Idempotency-Key (replaying the same key + payload returns the original 201 loan)
+# 3. Borrow (with optional Idempotency-Key), view active loans, access reader, and return
 curl -X POST http://localhost:8080/api/v1/loans \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Idempotency-Key: 7c9e6679-7425-40de-944b-e07fc1f90ae7" \
-  -H "Content-Type: application/json" \
-  -d '{"bookId":"01944a2b-1111-7000-8000-000000000101"}'
-
-# View currently borrowed books (default status=ACTIVE)
+  -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: demo-borrow-001" \
+  -H "Content-Type: application/json" -d '{"bookId":"01944a2b-1111-7000-8000-000000000101"}'
 curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/loans"
-
-# Obtain short-lived signed reading URL
 curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/loans/<LOAN_ID>/access"
-
-# Return early (naturally idempotent)
 curl -X POST -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/v1/loans/<LOAN_ID>/return"
 ```
 
-### 4. GraphQL Secondary Adapter (`/graphql`)
+<details>
+<summary>Windows PowerShell (Invoke-RestMethod) equivalents</summary>
 
-```graphql
-query ReaderDashboard {
-  books(filter: { availableOnly: true }, page: { number: 0, size: 5 }) {
-    items { id title contentType availableCopies }
-    page { totalElements }
-  }
-  myLoans(status: ACTIVE) {
-    items {
-      id
-      dueAt
-      book { id title isbn issn } # Resolved via @BatchMapping DataLoader (zero N+1)
-    }
-  }
-}
+```powershell
+$auth = Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/v1/auth/token" `
+  -ContentType "application/json" -Body '{"username":"alice@elibrary.dev","password":"Password123!"}'
+$headers = @{ Authorization = "Bearer $($auth.accessToken)" }
+$loan = Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/v1/loans" `
+  -Headers (@{ Authorization = "Bearer $($auth.accessToken)"; "Idempotency-Key" = "demo-borrow-001" }) `
+  -ContentType "application/json" -Body '{"bookId":"01944a2b-1111-7000-8000-000000000101"}'
+Invoke-RestMethod -Uri "http://localhost:8080/api/v1/loans" -Headers $headers
+Invoke-RestMethod -Uri "http://localhost:8080/api/v1/loans/$($loan.id)/access" -Headers $headers
+Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/v1/loans/$($loan.id)/return" -Headers $headers
 ```
+</details>
 
 ---
 
+## Key Domain Assumptions
+
+- **Finite simultaneous digital licenses:** Each title has a fixed `totalCopies` / `availableCopies` pool (`availableCopies == 0` stays visible in catalog reads unless `availableOnly=true`).
+- **Single-book `Loan`:** `POST /api/v1/loans` borrows one title per loan for independent early returns and deadlock-free locking.
+- **14-day automatic digital expiration (`ACTIVE -> RETURNED | EXPIRED`):** Loans expire automatically after 14 days (configurable), revoking reading access and returning licenses via hybrid lazy reclamation on borrow + `@Scheduled` background sweep.
+- **Borrowing quotas & identity:** Max `5` concurrent active loans per user, no duplicate active borrow of the same title, and pre-seeded demo users with `userId` derived strictly from the JWT `sub` claim.
+
+## Out of Scope / Future Enhancements
+
+Deliberately deferred to keep the take-home scope focused (see [docs/api-design.md](docs/api-design.md) Sections 9–11 for production designs):
+- Admin catalog management (`POST`/`PATCH /api/v1/books` with RBAC `ROLE_ADMIN`), user registration, and refresh tokens.
+- Redis metadata caching and a Redis Lua atomic counter gate for extreme hot-title spikes (`> 100–200 TPS` on a single book).
+- Kafka domain events via Transactional Outbox, Elasticsearch/OpenSearch swap behind `CatalogSearchPort`, and cursor/keyset pagination for high-churn ledgers.
+
+---
+
+## Project Structure
+
+```text
+src/main/java/com/elibrary/
+├── domain/          # Pure Java models (Book, Loan, User), policies, and ErrorCode/DomainException
+├── application/     # Outbound ports & @Service/@Transactional use cases (Auth, Catalog, Loan, Access)
+├── adapter/
+│   ├── in/          # REST controllers + RFC 9457 handler, GraphQL @BatchMapping, @Scheduled sweep
+│   └── out/         # JPA entities/repos, pg_trgm search adapter, JDBC idempotency adapter
+└── config/          # Stateless JWT SecurityConfig, GraphQL scalars/depth limit, OpenAPI, Clock
+```
+
 ## Architecture & Engineering Trade-offs
 
-1. **Clean / Hexagonal Architecture:** Domain models and application services (`com.elibrary.domain`, `com.elibrary.application`) have zero dependency on HTTP, GraphQL, or JPA. REST and GraphQL share the exact same application services.
+1. **Layered Clean Architecture:** Pure Java domain models and exceptions (`com.elibrary.domain`) have zero web, GraphQL, or JPA imports; thin Spring `@Service`/`@Transactional` orchestration in `com.elibrary.application` powers both REST and GraphQL adapters.
 2. **Unified Catalog Model (`EBOOK` | `PERIODICAL`):** Single `books` table and `/api/v1/books` resource with `contentType` and nullable `isbn` / `issn` / `issueNumber`—avoiding premature polymorphic table joins.
-3. **Finite Digital Licenses & Concurrency Safety:**
-   - **Last-copy oversell:** Atomic `UPDATE books SET available_copies = available_copies - 1 WHERE id = :bookId AND available_copies > 0` + DB `CHECK` constraint.
-   - **Duplicate active borrow:** Partial unique index `UNIQUE (user_id, book_id) WHERE status = 'ACTIVE'`.
-   - **Quota race (max 5 loans):** Per-user row lock `SELECT ... FOR UPDATE` on `users`.
-   - **Return vs. auto-expiry race:** Atomic `UPDATE loans SET status = ... WHERE id = :loanId AND status = 'ACTIVE'` transitions before releasing copies.
-4. **Hybrid Digital Expiration (`ACTIVE -> RETURNED | EXPIRED`):** 14-day automatic digital revocation enforced via lazy reclamation during `borrowBook` (zero false-`409` lag) plus a `@Scheduled` `FOR UPDATE SKIP LOCKED` sweep.
-5. **DB-Backed Idempotency:** Optional `Idempotency-Key` stored in `idempotency_keys` inside the same `@Transactional` boundary (`201` replay on retry, `422 IDEMPOTENCY_KEY_MISMATCH` on payload mismatch).
-6. **Bilingual Search (`CatalogSearchPort`):** Stage 1 uses PostgreSQL 16 `pg_trgm` GIN index on `search_text` for English & Traditional Chinese substring matching; swappable to Elasticsearch/OpenSearch without touching domain or controller code.
-7. **RFC 9457 Error Contract:** `application/problem+json` with canonical `errorCode`, `traceId`, `timestamp`, and `fieldErrors[]`, mirrored in GraphQL `errors[].extensions`.
+3. **Concurrency Safety (4 Neutralized Races):** Atomic `UPDATE books ... WHERE available_copies > 0` + DB `CHECK` bounds (last-copy oversell), partial unique index `WHERE status = 'ACTIVE'` (double-click borrow), `SELECT ... FOR UPDATE` on `users` (5-loan quota race), and atomic `WHERE status = 'ACTIVE'` transitions (return vs. auto-expiry race).
+4. **DB-Backed Idempotency:** Optional `Idempotency-Key` persisted in `idempotency_keys` within the same `@Transactional` boundary (`201` replay on retry, `422 IDEMPOTENCY_KEY_MISMATCH` on payload mismatch).
+5. **Bilingual Search (`CatalogSearchPort`):** PostgreSQL 16 `pg_trgm` GIN index on `search_text` handles English and CJK substrings cleanly; swappable to Elasticsearch without touching controllers or domain code.
+6. **RFC 9457 Error Contract:** `application/problem+json` with canonical `errorCode`, `traceId`, `timestamp`, and `fieldErrors[]`, mirrored in GraphQL `errors[].extensions`.
 
-For detailed sequence diagrams, throughput baselines, Redis/distributed-lock scaling thresholds, and HA design, see [docs/api-design.md](docs/api-design.md).
+---
+
+## Testing Summary
+
+Run all **25 automated tests** (unit + real `postgres:16-alpine` **Testcontainers** integration tests):
+
+```bash
+./mvnw test                   # Windows PowerShell: .\mvnw.cmd test
+```
+
+- **Unit Tests (13):** `LoanCommandServiceTest` (9) and `ReadingAccessServiceTest` (4).
+- **Catalog & GraphQL Integration (7):** Bilingual `pg_trgm` search, allowlisted sorting, RFC 9457 errors, JWT GraphQL auth, and `@BatchMapping` N+1 prevention (verified `findAllByIds` invoked once per page).
+- **End-to-End Lifecycle & Multi-Threaded Concurrency (5):** Idempotency replay/`422` mismatch, hybrid lazy + batch expiry via `MutableClock`, plus multi-threaded `CountDownLatch` tests for **last-copy oversell**, **duplicate active borrow**, **5-loan quota race**, and **concurrent return / `SKIP LOCKED` expiry**.
+
+---
+
+## Configuration & Troubleshooting
+
+| Env Variable | Default (Dev Only) | Purpose |
+| :--- | :--- | :--- |
+| `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | `jdbc:postgresql://localhost:5432/elibrary` (`elibrary`) | PostgreSQL 16 datasource |
+| `JWT_SECRET` | Dev HS256 fallback (`>= 32` bytes) | Override in production |
+| `READER_SIGNING_SECRET` | Dev HMAC fallback | Signs temporary `readerUrl` tokens |
+
+- **Reset local seed data:** Run `docker compose down -v` and `docker compose up -d`.
+- **Docker Engine 29+ & Testcontainers:** [src/test/resources/docker-java.properties](src/test/resources/docker-java.properties) sets `api.version=1.44` so Testcontainers works seamlessly on newer Docker Desktop releases.

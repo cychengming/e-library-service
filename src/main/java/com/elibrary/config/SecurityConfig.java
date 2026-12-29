@@ -1,5 +1,6 @@
 package com.elibrary.config;
 
+import com.elibrary.adapter.in.rest.GlobalExceptionHandler;
 import com.elibrary.adapter.in.rest.TraceIdFilter;
 import com.elibrary.domain.exception.ErrorCode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -7,6 +8,7 @@ import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -73,8 +75,9 @@ public class SecurityConfig {
     public AuthenticationEntryPoint authenticationEntryPoint(ObjectMapper objectMapper, Clock clock) {
         return (request, response, authException) -> {
             ErrorCode code = ErrorCode.UNAUTHORIZED;
+            HttpStatus status = GlobalExceptionHandler.httpStatusFor(code);
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(
-                    code.httpStatus(),
+                    status,
                     "Authentication is required or the provided credentials are invalid."
             );
             problem.setType(URI.create(code.typeUri()));
@@ -84,7 +87,7 @@ public class SecurityConfig {
             problem.setProperty("timestamp", clock.instant());
             problem.setProperty("traceId", TraceIdFilter.currentTraceId());
 
-            response.setStatus(code.httpStatus().value());
+            response.setStatus(status.value());
             response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
             objectMapper.writeValue(response.getOutputStream(), problem);
         };
@@ -94,8 +97,9 @@ public class SecurityConfig {
     public AccessDeniedHandler accessDeniedHandler(ObjectMapper objectMapper, Clock clock) {
         return (request, response, accessDeniedException) -> {
             ErrorCode code = ErrorCode.FORBIDDEN;
+            HttpStatus status = GlobalExceptionHandler.httpStatusFor(code);
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(
-                    code.httpStatus(),
+                    status,
                     "You do not have permission to access this resource."
             );
             problem.setType(URI.create(code.typeUri()));
@@ -105,7 +109,7 @@ public class SecurityConfig {
             problem.setProperty("timestamp", clock.instant());
             problem.setProperty("traceId", TraceIdFilter.currentTraceId());
 
-            response.setStatus(code.httpStatus().value());
+            response.setStatus(status.value());
             response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
             objectMapper.writeValue(response.getOutputStream(), problem);
         };

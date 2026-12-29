@@ -10,6 +10,7 @@ import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.graphql.execution.DataFetcherExceptionResolverAdapter;
+import org.springframework.graphql.execution.ErrorType;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.stereotype.Component;
@@ -62,15 +63,36 @@ public class GraphQlExceptionResolver extends DataFetcherExceptionResolverAdapte
     }
 
     private GraphQLError buildError(ErrorCode code, String message, DataFetchingEnvironment env) {
+        ErrorType errorType = graphQlErrorTypeFor(code);
         return GraphqlErrorBuilder.newError(env)
-                .errorType(code.graphQlErrorType())
+                .errorType(errorType)
                 .message(message)
                 .extensions(Map.of(
                         "errorCode", code.name(),
-                        "classification", code.graphQlClassification(),
+                        "classification", graphQlClassificationFor(code, errorType),
                         "traceId", TraceIdFilter.currentTraceId(),
                         "timestamp", clock.instant().toString()
                 ))
                 .build();
+    }
+
+    private static ErrorType graphQlErrorTypeFor(ErrorCode code) {
+        return switch (code) {
+            case VALIDATION_FAILED, BOOK_UNAVAILABLE, ALREADY_BORROWED,
+                 LOAN_LIMIT_EXCEEDED, LOAN_ALREADY_EXPIRED, REQUEST_IN_PROGRESS,
+                 IDEMPOTENCY_KEY_MISMATCH -> ErrorType.BAD_REQUEST;
+            case UNAUTHORIZED -> ErrorType.UNAUTHORIZED;
+            case FORBIDDEN, LOAN_NOT_ACTIVE, LOAN_EXPIRED -> ErrorType.FORBIDDEN;
+            case RESOURCE_NOT_FOUND -> ErrorType.NOT_FOUND;
+            case INTERNAL_ERROR -> ErrorType.INTERNAL_ERROR;
+        };
+    }
+
+    private static String graphQlClassificationFor(ErrorCode code, ErrorType errorType) {
+        return switch (code) {
+            case BOOK_UNAVAILABLE, ALREADY_BORROWED, LOAN_LIMIT_EXCEEDED,
+                 LOAN_ALREADY_EXPIRED, REQUEST_IN_PROGRESS -> "CONFLICT";
+            default -> errorType.name();
+        };
     }
 }

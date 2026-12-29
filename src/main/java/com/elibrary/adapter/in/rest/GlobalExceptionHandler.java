@@ -7,6 +7,7 @@ import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -180,7 +181,8 @@ public class GlobalExceptionHandler {
             String instancePath,
             List<FieldErrorPayload> fieldErrors
     ) {
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(code.httpStatus(), detail);
+        HttpStatus status = httpStatusFor(code);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setType(URI.create(code.typeUri()));
         problem.setTitle(code.title());
         problem.setInstance(URI.create(instancePath));
@@ -190,9 +192,22 @@ public class GlobalExceptionHandler {
         if (fieldErrors != null && !fieldErrors.isEmpty()) {
             problem.setProperty("fieldErrors", fieldErrors);
         }
-        return ResponseEntity.status(code.httpStatus())
+        return ResponseEntity.status(status)
                 .header(HttpHeaders.CONTENT_TYPE, PROBLEM_JSON.toString())
                 .body(problem);
+    }
+
+    public static HttpStatus httpStatusFor(ErrorCode code) {
+        return switch (code) {
+            case VALIDATION_FAILED -> HttpStatus.BAD_REQUEST;
+            case UNAUTHORIZED -> HttpStatus.UNAUTHORIZED;
+            case FORBIDDEN, LOAN_NOT_ACTIVE, LOAN_EXPIRED -> HttpStatus.FORBIDDEN;
+            case RESOURCE_NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case BOOK_UNAVAILABLE, ALREADY_BORROWED, LOAN_LIMIT_EXCEEDED,
+                 LOAN_ALREADY_EXPIRED, REQUEST_IN_PROGRESS -> HttpStatus.CONFLICT;
+            case IDEMPOTENCY_KEY_MISMATCH -> HttpStatus.UNPROCESSABLE_ENTITY;
+            case INTERNAL_ERROR -> HttpStatus.INTERNAL_SERVER_ERROR;
+        };
     }
 
     private static boolean isSensitiveField(String field) {
